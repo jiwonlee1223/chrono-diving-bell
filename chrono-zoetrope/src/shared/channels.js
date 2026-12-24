@@ -39,7 +39,11 @@ export const Channels = Object.freeze({
 
   // 서버 → 페이지: reel 데모 시퀀스(테스트 경험). payload: { phase: 'spinup'|'reel', url?, spinupMs? }
   // spinup=주황 실타래 회전 가속, reel=사전 빌드 reel.mp4 1회 재생 후 멈춤. (§1 긴장 有 — 되돌릴 수 있는 테스트 경로)
-  REEL_DEMO: 'zoetrope:reel-demo'
+  REEL_DEMO: 'zoetrope:reel-demo',
+
+  // 서버 → 페이지: 마지막 에이전트 발화(유령 대사·내레이션) 다시 재생 — 촬영용(admin 버튼).
+  // payload: { text, gapMs } — 렌더러가 내레이션 경로(문장 단위 TTS + 정적 스케줄)로 재생한다.
+  REPLAY_VOICE: 'zoetrope:replay-voice'
 })
 
 export const InputAction = Object.freeze({

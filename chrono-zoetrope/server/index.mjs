@@ -58,6 +58,11 @@ import { GeminiClient, resolveGeminiApiKey } from '../src/main/comfyui/gemini-cl
 import { ensurePingpongClip, pingpongPathFor } from '../src/main/comfyui/pingpong.js'
 import { AGES, resolveAgePoint, composePointText } from '../src/main/comfyui/life-graph-plan.js'
 import { initDome, domeCue } from './dome-serial.mjs'
+import {
+  formatTranscriptMarkdown,
+  formatTranscriptText,
+  transcriptMarkdownPath
+} from '../src/main/transcript-markdown.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -261,6 +266,7 @@ async function loadPersona(personaId) {
       reelRecapText = null // 이전 페르소나의 회고 멘트 무효화 — prepareGhostPastAssets가 다시 채운다
       funeralNarrationText = null
       branchRecapText = null
+      futureRecapCache = null // 국면 점프용 미래 큐레이션도 페르소나가 바뀌면 무효
       if (reelPhotoPlaylist.length)
         console.log(`[server] 과거 릴 ${reelPhotoPlaylist.length}장 (필름스트립 모드)`)
       if (reelFuturePlaylist.length)
@@ -273,6 +279,7 @@ async function loadPersona(personaId) {
       reelRecapText = null
       funeralNarrationText = null
       branchRecapText = null
+      futureRecapCache = null
       reelPhotoPlaylist = []
       reelFuturePlaylist = []
       reelBranchedPlaylist = []
@@ -375,6 +382,20 @@ function reelImageIndices() {
 }
 
 let demo = { phase: 'idle', startedAt: Date.now() } // { phase, startedAt, spinupMs?, url? }
+// ── 국면 바로가기(마이크로 점프, 2026-09-02) ─────────────────────────────────
+// admin의 "국면 바로가기" 바가 POST /api/session/phase 로 1차 세션의 각 순서에 바로 진입한다.
+// 개막 체인(spinup→funeral→grave→reel→ghost 1장)은 기존 국면 기계를 그대로 쓰고,
+// 2장 전환 체인(future-spinup→future-funeral→future-reel→ghost 2장)은 본래 유령 대화 안에서
+// 클라이언트가 재생하던 연출(chapterTurned payload)을 같은 국면 기계로 재현한다(demoFlow='future').
+// 'main' | 'future'(1차 2장 전환 재현) | 'branched'(2차 분기 체인 재현) — done 신호의 다음 국면을 가른다
+let demoFlow = 'main'
+// 'future' = 다음 유령 세션이 1차 2장(미래)부터(개막 질문=FUTURE_ASK)
+// 'branched' = 다음 유령 세션이 2차(분기 미래) 플로우로 — buildGhostContext가 flow 'future'로 강제된다
+let ghostChapterJump = null
+let futureRecapCache = null // 점프용 미래 릴 내레이션(futureRecapFor 결과) — demoPayload가 동기로 읽는다
+// 마지막 에이전트 발화(촬영용 다시 재생) — 유령 대사·내레이션이 나갈 때마다 갱신되고,
+// admin "음성 다시" 버튼(POST /api/voice/replay)이 REPLAY_VOICE로 방송해 렌더러가 재생한다.
+let lastVoice = null // { text, gapMs }
 let demoTimers = []
 let reelDeadman = null // reel 회전 안전 폴백 타이머(heartbeat로 리셋). null = 미가동.
 let currentReelSec = 0 // 현재 페르소나 reel.mp4 길이(초) — manifest.reel.durationSec
@@ -475,7 +496,8 @@ function demoPayload() {
   const p = {
     phase: demo.phase,
     elapsedMs: Date.now() - demo.startedAt,
-    experience: currentExperience
+    // 분기 점프 체인은 세션 지정이 1차여도 2차 연출(배경음 = 우주 백색소음)로 재생한다.
+    experience: demoFlow === 'branched' ? 'second' : currentExperience
   }
   if (demo.phase === 'spinup') p.spinupMs = demo.spinupMs
   if (demo.phase === 'funeral') {
@@ -485,12 +507,14 @@ function demoPayload() {
     p.sceneMs = DEMO_FUNERAL_SCENE_MS //       장례식 장면에 머무는 시간(클립보다 길면 loop)
     // 1차 플로우: 장례식과 함께 에이전트 내레이션(고정 머리+조문객 멘트) — 클라이언트가 5초 정적 뒤
     // TTS로 재생하고, 내레이션이 끝날 때까지 장면을 붙든다(playFuneralOnce holdUntil).
-    if (currentExperience !== 'second') {
+    // 미래·분기 점프 체인의 장례식은 내레이션이 없다(2장 전환·2차 개막과 동일) — 조용히 튼다.
+    if (currentExperience !== 'second' && demoFlow === 'main') {
       p.narration = funeralNarrationText || FUNERAL_NARRATION
       p.narrationDelayMs = FUNERAL_NARRATION_DELAY_MS
       // 문장 단위 개별 합성(2026-08-06)이라 문장 사이 정적을 클라이언트가 심어야 한다 —
       // 없으면 문장이 붙어 나와 다급하게 들린다. 엄숙한 페이싱으로 넉넉히.
       p.narrationGapMs = (montageConfig.demo?.funeralNarrationGapSec ?? 1.5) * 1000
+      lastVoice = { text: p.narration, gapMs: p.narrationGapMs } // 촬영용 다시 재생 후보
     }
   }
   if (demo.phase === 'grave') {
@@ -504,10 +528,17 @@ function demoPayload() {
     // 준비 전(생성 중)이면 조용히 생략 — 릴은 loadPersona 프리워밍보다 한참 뒤라 보통 준비돼 있다.
     // 문장 사이 정적은 <break> 태그가 아니라 클라이언트 스케줄로 — 통짜 합성이 낭독조로 톤을
     // 틀어버려서(2026-08-06), 문장별 개별 TTS + 이 간격으로 멘트를 릴 전반에 퍼뜨린다.
-    const reelNarr = currentExperience === 'second' ? branchRecapText : reelRecapText
+    // 미래 점프 체인의 릴에는 2장 전환과 같은 미래 큐레이션을 얹는다(준비 전이면 릴만 조용히).
+    const reelNarr =
+      demoFlow === 'future'
+        ? futureRecapCache
+        : demoFlow === 'branched' || currentExperience === 'second'
+          ? branchRecapText
+          : reelRecapText
     if (reelNarr) {
       p.narration = reelNarr
       p.narrationGapMs = (montageConfig.demo?.reelNarrationGapSec ?? 3) * 1000
+      lastVoice = { text: p.narration, gapMs: p.narrationGapMs } // 촬영용 다시 재생 후보
     }
     if (demo.mode === 'filmstrip') {
       p.mode = 'filmstrip'
@@ -517,7 +548,8 @@ function demoPayload() {
       p.gutterFrac = montageConfig.demo?.filmstripGutterFrac ?? 0.05
       // 1차 주마등(순방향: 탄생→현재, 2026-08-06)의 끝 연출 — 마지막 장(현 시점)이 정면 중앙에 오면
       // holdLastSec초 멈춘 뒤, 남은 릴이 다 돌 때까지 blank(검정). 미래 릴(대화 소유 스트립)에는 보내지 않는다.
-      p.holdLastSec = montageConfig.demo?.birthHoldSec ?? 5
+      // 미래 점프 체인의 릴(순방향 미래)은 마지막 장 홀드 연출이 없다 — 본래 2장 전환과 동일.
+      if (demoFlow !== 'future') p.holdLastSec = montageConfig.demo?.birthHoldSec ?? 5
     } else if (demo.mode === 'rotate') {
       p.mode = 'rotate'
       p.indices = demo.indices
@@ -536,6 +568,8 @@ function runReelDemo(spinupMs) {
   if (!Number.isFinite(spinupMs))
     spinupMs = currentExperience === 'second' ? DEMO_SPINUP_MS : DEMO_SPINUP_FIRST_MS
   clearDemoTimers()
+  demoFlow = 'main' // 새 세션은 항상 본편 체인부터 — 이전 국면 점프의 잔재를 지운다
+  ghostChapterJump = null
   demo = { phase: 'spinup', startedAt: Date.now(), spinupMs }
   broadcast(Channels.REEL_DEMO, demoPayload())
   console.log(`[server] 데모: spinup ${spinupMs}ms`)
@@ -657,15 +691,155 @@ function startReelPhase() {
 
 function enterGhostPhase() {
   clearDemoTimers()
+  // 미래 점프 체인(future-reel)에서 넘어왔다면 유령은 2장(미래)부터 시작해야 한다 —
+  // 실제 챕터 적용은 세션 발급(ghostSessionPayload)이 한다(그때 대화가 다시 리셋되므로).
+  if (demoFlow === 'future' || demoFlow === 'branched') {
+    ghostChapterJump = demoFlow
+    demoFlow = 'main'
+  }
   resetGhostConversation() // 새 만남 — 브리지 대화 기록 초기화
   demo = { phase: 'ghost', startedAt: Date.now() }
   broadcast(Channels.REEL_DEMO, demoPayload())
-  console.log('[server] 데모: 유령 idle (1인칭 진입 대기)')
+  console.log(
+    `[server] 데모: 유령 idle (1인칭 진입 대기${
+      ghostChapterJump === 'future'
+        ? ' — 2장(미래)부터'
+        : ghostChapterJump === 'branched'
+          ? ' — 2차(분기 미래) 플로우'
+          : ''
+    })`
+  )
+}
+
+// ── 분기 점프 체인 — 2차 체험 국면(스핀업→분기 장례식→분기 장지→분기 릴)을 세션 지정과
+// 무관하게 재현한다. 재료는 실제 2차와 동일(branched 판, 릴 지지직 fork 포함), 재료가 없는
+// 단계는 건너뛴다. 릴이 끝나면 유령이 2차(분기 미래) 플로우로 시작한다.
+function startBranchedSpinupPhase() {
+  clearDemoTimers()
+  demoFlow = 'branched'
+  demo = { phase: 'spinup', startedAt: Date.now(), spinupMs: DEMO_SPINUP_MS }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log(`[server] 점프: 분기 spinup ${DEMO_SPINUP_MS}ms → 분기 장례식`)
+  demoTimers.push(setTimeout(startBranchedFuneralPhase, DEMO_SPINUP_MS))
+}
+
+function startBranchedFuneralPhase() {
+  clearDemoTimers()
+  demoFlow = 'branched'
+  const url = funeralMediaUrl('branched')
+  if (!url) {
+    console.warn('[server] 점프: 분기 장례식 영상 없음 — 분기 장지로 바로 진행(admin에서 영상화 필요)')
+    return startBranchedGravePhase()
+  }
+  demo = { phase: 'funeral', startedAt: Date.now(), url, variant: 'branched' }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log('[server] 점프: 분기 장례식 — 종료 시 암전 후 분기 장지')
+  demoTimers.push(
+    setTimeout(() => {
+      if (demo.phase !== 'funeral') return
+      console.warn('[server] 분기 장례식: 클라이언트 무응답 — 상한 도달, 분기 장지로 진행')
+      startBranchedGravePhase()
+    }, DEMO_FUNERAL_MAX_MS)
+  )
+}
+
+function startBranchedGravePhase() {
+  clearDemoTimers()
+  demoFlow = 'branched'
+  const url = graveMediaUrl('branched')
+  if (!url) {
+    console.warn('[server] 점프: 분기 장지 영상 없음 — 분기 릴로 바로 진행(admin에서 영상화 필요)')
+    return startBranchedReelPhase()
+  }
+  demo = { phase: 'grave', startedAt: Date.now(), url }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log('[server] 점프: 분기 장지 — 종료 시 암전 후 분기 릴')
+  demoTimers.push(
+    setTimeout(() => {
+      if (demo.phase !== 'grave') return
+      console.warn('[server] 분기 장지: 클라이언트 무응답 — 상한 도달, 분기 릴로 진행')
+      startBranchedReelPhase()
+    }, DEMO_GRAVE_MAX_MS)
+  )
+}
+
+function startBranchedReelPhase() {
+  clearDemoTimers()
+  demoFlow = 'branched'
+  if (!reelBranchedPlaylist.length) {
+    console.warn('[server] 점프: 분기 릴 없음 — 유령(분기)으로 바로 진행(admin에서 분기 미래 생성 필요)')
+    return enterGhostPhase()
+  }
+  // 실제 2차와 동일하게, 1차 미래 릴이 있으면 "지지직" fork 연출로 갈아끼운다.
+  const forkFrom = reelFuturePlaylist.length ? reelFuturePlaylist : undefined
+  demo = {
+    phase: 'reel',
+    mode: 'filmstrip',
+    startedAt: Date.now(),
+    photos: reelBranchedPlaylist,
+    forkFrom
+  }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log(
+    `[server] 점프: 분기 릴 필름스트립 (${reelBranchedPlaylist.length}장${forkFrom ? ' · fork 연출' : ''}) — 1사이클 후 유령(분기)`
+  )
+  armReelDeadman()
+}
+
+// ── 미래 점프 체인 — 2장 전환 연출(⓪스핀업→①90세 장례식→②미래 릴)을 국면 기계로 재현 ──
+// 본래는 유령 대화의 chapterTurned 응답으로 클라이언트(ghost-voice)가 재생하는 연출이지만,
+// 국면 바로가기에서는 재료가 같으므로(funeralMediaUrl('future')·reelFuturePlaylist·미래 큐레이션)
+// spinup/funeral/reel 국면을 그대로 빌려 튼다. 재료가 없는 단계는 건너뛴다(전시 우선).
+function startFutureSpinupPhase() {
+  clearDemoTimers()
+  demoFlow = 'future'
+  demo = { phase: 'spinup', startedAt: Date.now(), spinupMs: DEMO_SPINUP_MS }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log(`[server] 점프: 미래 spinup ${DEMO_SPINUP_MS}ms → 90세 장례식`)
+  demoTimers.push(setTimeout(startFutureFuneralPhase, DEMO_SPINUP_MS))
+}
+
+function startFutureFuneralPhase() {
+  clearDemoTimers()
+  demoFlow = 'future'
+  const url = funeralMediaUrl('future')
+  if (!url) {
+    console.warn('[server] 점프: 90세(future) 장례식 영상 없음 — 미래 릴로 바로 진행')
+    return startFutureReelPhase()
+  }
+  demo = { phase: 'funeral', startedAt: Date.now(), url, variant: 'future' }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log('[server] 점프: 90세 장례식 — 종료 시 암전 후 미래 릴')
+  demoTimers.push(
+    setTimeout(() => {
+      if (demo.phase !== 'funeral') return
+      console.warn('[server] 미래 장례식: 클라이언트 무응답 — 상한 도달, 미래 릴로 진행')
+      startFutureReelPhase()
+    }, DEMO_FUNERAL_MAX_MS)
+  )
+}
+
+function startFutureReelPhase() {
+  clearDemoTimers()
+  demoFlow = 'future'
+  if (!reelFuturePlaylist.length) {
+    console.warn('[server] 점프: 미래 릴 없음 — 유령 2장으로 바로 진행(admin에서 미래 릴 생성 필요)')
+    return enterGhostPhase()
+  }
+  demo = { phase: 'reel', mode: 'filmstrip', startedAt: Date.now(), photos: reelFuturePlaylist }
+  broadcast(Channels.REEL_DEMO, demoPayload())
+  console.log(
+    `[server] 점프: 미래 릴 필름스트립 (${reelFuturePlaylist.length}장) — 1사이클 후 유령 2장`
+  )
+  armReelDeadman()
 }
 
 // 세션 나가기(admin 전용 중단) — 데모를 idle로 리셋하고 런타임을 대기 앰비언트로 되돌린다.
 function leaveSession() {
   clearDemoTimers()
+  demoFlow = 'main'
+  ghostChapterJump = null
+  futureRecapCache = null
   resetGhostConversation()
   pendingPersonaId = undefined // 예약돼 있던 교체도 취소.
   demo = { phase: 'idle', startedAt: Date.now() }
@@ -1307,7 +1481,11 @@ async function buildGhostContext() {
   const vcfg = montageConfig.ghost?.voice || {}
   // 대화 flow는 admin이 지정한 체험 종류를 따른다 — 2차 체험(currentExperience 'second')이면
   // 미래 장(3차 플로우), 아니면 설정값(기본 past). montage.json의 flow는 수동 오버라이드용.
-  const flow = currentExperience === 'second' || vcfg.flow === 'future' ? 'future' : 'past'
+  // 국면 바로가기의 분기 점프(ghostChapterJump 'branched')는 세션 지정이 1차여도 2차 플로우로 강제한다.
+  const flow =
+    currentExperience === 'second' || vcfg.flow === 'future' || ghostChapterJump === 'branched'
+      ? 'future'
+      : 'past'
   const flowCfg = vcfg[flow] || {}
 
   let systemPrompt = ''
@@ -1443,13 +1621,24 @@ async function ghostSessionPayload() {
     // 브리지: 브라우저는 greeting을 TTS로 말한 뒤 STT→/api/ghost/turn 루프를 돈다.
     // ElevenLabs 키가 없어도 enabled 유지 — /api/ghost/tts가 503을 주면 브라우저 TTS로 폴백한다.
     resetGhostConversation(ctx.flow) // 세션 발급 = 새 만남 — 대화 기록 초기화(2차 체험은 미래 장부터)
+    // 국면 바로가기로 유령 2장에 점프한 경우 — 1차 세션이지만 곧장 미래 장에서 시작한다.
+    // 개막 발화는 2장 고정 질문(FUTURE_ASK)으로 바꾸고, 다음 턴의 두뇌가 "무엇을 물은 상태인지"
+    // 알도록 기록에도 남긴다(chapterTurned 전환과 같은 규칙).
+    let greeting = ctx.firstMessage
+    if (ghostChapterJump === 'future' && ghostFlow?.chapter === 'past') {
+      ghostFlow.chapter = 'future'
+      greeting = FUTURE_ASK
+      ghostHistory.push({ who: '유령', text: FUTURE_ASK })
+      ghostTranscriptAll.push({ who: '유령', text: FUTURE_ASK, chapter: 'future', at: Date.now() })
+    }
+    if (greeting) lastVoice = { text: greeting, gapMs: 800 } // 개막 발화도 다시 재생 후보
     // 2차 체험의 개막(스핀업→분기 장례식→릴 분기 지지직)은 입장 의례(runReelDemo 데모 국면)가
     // 담당한다 — 유령 세션에서 다시 틀면 장례식·릴이 두 번 나온다(2026-08-05 중복 제거).
     return {
       enabled: true,
       engine,
       flow: ctx.flow,
-      greeting: ctx.firstMessage, // 첫 발화(과거=회고, 미래=고정 질문)
+      greeting, // 첫 발화(과거=회고, 미래·2장 점프=고정 질문)
       startDelayMs: vcfg.startDelayMs ?? 2600,
       // 듣기 파라미터: endSilenceMs 동안 조용해야 발화가 끝난 것으로 본다(잠깐 멈춰도 안 끊김).
       listen: {
@@ -1523,7 +1712,30 @@ let ghostSessionKey = null
 // 대화 기록 업서트(fire-and-forget) — 동시 쓰기 방지를 위해 직전 쓰기에 체이닝한다.
 // 실패해도 대화는 계속(다음 턴에 전체를 다시 쓰므로 자기 복구된다).
 let ghostTranscriptWrite = Promise.resolve()
+// 로컬 사본 — transcripts/<pid>/<시작시각>_<1차|2차>.md·.txt. 세션마다 파일 한 쌍을 턴마다 통째로 다시 쓴다.
+// Firebase 연결 여부와 무관하게 남긴다(오프라인 전시에서도 대화가 보존되도록).
+let ghostTranscriptMdWrite = Promise.resolve()
+function writeGhostTranscriptMarkdown() {
+  const personaId = library?.personaId
+  if (!personaId || !ghostSessionKey || !ghostTranscriptAll.length) return
+  const dir = path.join(root, 'transcripts')
+  const session = {
+    name: currentProfile?.name,
+    personaId,
+    sessionKey: ghostSessionKey,
+    turns: [...ghostTranscriptAll],
+    ended: ghostFlow?.ended === true
+  }
+  const mdFile = transcriptMarkdownPath(dir, personaId, ghostSessionKey, '.md')
+  const txtFile = transcriptMarkdownPath(dir, personaId, ghostSessionKey, '.txt')
+  ghostTranscriptMdWrite = ghostTranscriptMdWrite
+    .then(() => fs.mkdir(path.dirname(mdFile), { recursive: true }))
+    .then(() => fs.writeFile(mdFile, formatTranscriptMarkdown(session)))
+    .then(() => fs.writeFile(txtFile, formatTranscriptText(session)))
+    .catch((e) => console.warn(`[server] 대화 기록 로컬 저장 실패: ${e.message}`))
+}
 function persistGhostTranscript() {
+  writeGhostTranscriptMarkdown()
   if (!firebaseReady || !currentProfile) return
   const payload = {
     profile: currentProfile,
@@ -1552,6 +1764,41 @@ const GHOST_CHAPTER_TARGETS = { past: 3, future: 3 } // 두 장 모두 세 장�
 const FUTURE_ASK =
   '너, 가장 궁금한 미래가 있어? 지금은 아직 살아보지 못했지만, 만약 지금 당장 죽지 않고 미래를 살아갈 수 있다면, 가장 보고 싶은 모습이 있어? 내가 보여줄게.'
 let ghostFlow = null
+// ── 고정 큐레이션(촬영·시연, 2026-09-02) ─────────────────────────────────────
+// admin "고정 장면" 버튼이 장별로 보여줄 나이 3개를 못박는다 — { past:[..], future:[..], branched:[..] }.
+// 유령이 어떤 id를 고르든 show가 나가는 턴마다 예정 나이에 가장 가까운(아직 안 본) 장면으로
+// 교체되고, 단계 지시에도 그 id가 명시된다. null이면 평소 자유 큐레이션.
+// 나이로 고정하는 이유: 장면 id는 참가자·생성마다 달라서 나이가 유일하게 안정적인 좌표다.
+let ghostPinnedAges = null
+
+// 현재 장의 고정 큐레이션 대상 장면 — videosShown 번째 항목을 해석한다.
+// 항목은 두 가지: 장면 id 문자열('6-2', 'alt-59-1' — admin 픽커가 전체 생성 리스트에서 직접 지정)
+// 또는 나이 숫자(프리셋). id가 카탈로그에 있으면 그 장면 그대로, 없으면(영상 미준비·이미 시청)
+// 그 장면의 나이로 폴백해 가장 가까운 미시청 장면을 고른다.
+function pinnedNextMoment(chapterMoments, f = ghostFlow) {
+  if (!ghostPinnedAges || !f) return null
+  const key = f.branch && f.chapter === 'future' ? 'branched' : f.chapter
+  const entries = ghostPinnedAges[key]
+  if (!Array.isArray(entries) || !entries.length) return null
+  const idx = Math.min(f.videosShown, entries.length - 1)
+  const entry = entries[idx]
+  const unseen = chapterMoments.filter((m) => !f.seenIds.includes(m.id))
+  if (!unseen.length) return null
+  let targetAge
+  if (typeof entry === 'string' && !/^\d+(\.\d+)?$/.test(entry)) {
+    const exact = unseen.find((m) => String(m.id) === entry)
+    if (exact) return exact
+    // 지정 장면이 카탈로그에 없다(영상 미준비 등) — 그 장면의 나이로 폴백.
+    const libAge = library?.images?.find((im) => String(im.id) === entry)?.age
+    targetAge = Number(libAge)
+  } else {
+    targetAge = Number(entry)
+  }
+  if (!Number.isFinite(targetAge)) return null
+  return unseen.reduce((best, m) =>
+    Math.abs(m.age - targetAge) < Math.abs(best.age - targetAge) ? m : best
+  )
+}
 // flow 'future'(2차 체험 세션)는 1장을 건너뛰고 곧장 미래 장으로 시작한다 — 2장과 같은 장 로직,
 // 단 보여주는 미래는 지난 만남과 다른 갈래(대화 기반 분기 외삽)라는 프레이밍이 붙는다.
 function resetGhostConversation(flow = 'past') {
@@ -1559,6 +1806,7 @@ function resetGhostConversation(flow = 'past') {
   ghostTranscriptAll = []
   ghostSessionKey = `${flow}-${Date.now()}` // 새 세션 — Firebase sessions 맵의 새 칸에 쓴다
   ghostFlow = {
+    flowKey: flow === 'future' ? 'future' : 'past', // 이 대화가 발급된 플로우(1차='past'/2차='future') — 턴마다 대조해 1차/2차 멘트 혼선을 차단
     chapter: flow === 'future' ? 'future' : 'past', // 'past'(1장 과거 회귀) → 'future'(2장 미래) | 2차 체험은 곧장 'future'
     branch: flow === 'future', // 2차 체험(분기 미래) — 관람객이 고르는 게 아니라 유령이 "원래 갈래와 가장 달라진 지점"부터 큐레이션한다(2026-08-05)
     videosShown: 0, //   이 장에서 띄운 영상 수(0~GHOST_CHAPTER_TARGETS[chapter])
@@ -1574,6 +1822,25 @@ function resetGhostConversation(flow = 'past') {
   }
 }
 resetGhostConversation()
+
+// 고정 큐레이션 지시 한 줄 — 단계 지시 뒤에 덧붙어, show를 넣는 턴에 고를 id를 못박는다.
+// (모델이 어겨도 show 해석 단계에서 서버가 강제로 교체하므로 이건 대사의 일관성용이다 —
+//  "몇 살 무렵으로 가보자" 같은 말과 실제 뜨는 장면이 어긋나지 않게.)
+function ghostPinnedNote(allMoments) {
+  const f = ghostFlow
+  if (!ghostPinnedAges || !f || f.ended) return ''
+  const chapterMoments = allMoments.filter((m) =>
+    f.chapter === 'future' ? m.isFuture : !m.isFuture
+  )
+  const pin = pinnedNextMoment(chapterMoments, f)
+  if (!pin) return ''
+  return (
+    `\n(고정 큐레이션: 이번 만남은 보여줄 장면 순서가 미리 정해져 있다. 이번 장에서 다음에 보여줄 장면은 ` +
+    `반드시 id ${pin.id}(${pin.age}살, ${pin.year}년)다 — show를 넣는 턴에는 이 id만 쓰고, 데려가는 말도 이 시기에 맞춘다. ` +
+    `사람이 다른 시기를 청해도 "그 모습도 있지만, 먼저 보여주고 싶은 게 있어" 같은 결로 부드럽게 이 장면으로 이끈다. ` +
+    `"같은 시기의 다른 모습" 선택지는 제안하지 않는다.)`
+  )
+}
 
 // 단계별 지시 — Gemini 프롬프트 끝에 주입돼 이번 응답이 해야 할 일을 못박는다.
 // 두 장이 같은 골격(홀수 번째 = 새 시점 · 짝수 번째 = 같은 시기 다른 장면 · 질문 수 동일)을
@@ -1903,6 +2170,16 @@ async function ghostBridgeTurn(userText, kind = 'user') {
   if (f.ended) return { say: '', video: null, end: true } // 체험이 끝났다 — 유령은 침묵
 
   const ctx = await buildGhostContext()
+  // 1차/2차 멘트 혼선 방지 하드 가드 — 대화 도중 세션 전환·국면 점프로 flow가 바뀌면
+  // (예: 1차 유령 대화 중 2차 지정, 분기 점프 해제 등) 이 대화의 발급 flow와 어긋난
+  // 페르소나·카탈로그·연대기로 프롬프트가 조립된다. 그런 턴은 응답하지 않고 조용히 버린다 —
+  // 정상 경로에선 국면 전환 시 renderer가 유령을 stop하므로, 여기 걸리는 건 경계의 잔여 턴뿐이다.
+  if (f.flowKey && ctx.flow && ctx.flow !== f.flowKey) {
+    console.warn(
+      `[server] 유령 턴 무시 — 세션 flow 불일치(대화=${f.flowKey}, 현재=${ctx.flow}): 1차/2차 멘트 혼선 방지`
+    )
+    return { say: '', video: null, end: false }
+  }
   const moments = ctx.catalog?.moments || [] // 과거+미래 통합 — 장(chapter)별 제한은 지시·해석 단계에서
   console.log(`[${kind === 'event' ? '상황' : '사람'}] ${userText}`)
   ghostHistory.push({ who: kind === 'event' ? '상황' : '사람', text: userText })
@@ -1953,7 +2230,7 @@ async function ghostBridgeTurn(userText, kind = 'user') {
     `② 근거가 없으면 장면에 보이는 것으로 "내가 보기엔 ~인 것 같은데?"의 결로 짚는다 — 지어내지 않는다. ` +
     `조언 요청에는 이 사람의 기록에서 디테일을 집은 개인화된 조언 뒤 "이 조언을 듣든지, 무시하든지. 그건 너의 선택이야."로. 답한 다음에 단계 지시를 잇는다.\n` +
     `- 아래 '지금 단계 지시'가 이 만남의 진행을 정한다 — 반드시 그대로 따른다.\n` +
-    `\n## 지금 단계 지시\n${kind === 'event' && /^\(침묵/.test(userText) ? ghostSilenceDirective() : ghostStageDirective(moments)}\n` +
+    `\n## 지금 단계 지시\n${kind === 'event' && /^\(침묵/.test(userText) ? ghostSilenceDirective() : ghostStageDirective(moments)}${ghostPinnedNote(moments)}\n` +
     `\n## 지금까지의 대화\n${transcript}\n\n유령의 다음 응답 JSON:`
 
   const gclient = await getGeminiText()
@@ -2086,6 +2363,17 @@ async function ghostBridgeTurn(userText, kind = 'user') {
         : unseen[0]
       parsed.show = { id: pick.id, exact: false }
       console.warn(`[server] show 폴백 — 서버가 장면 ${pick.id}(${pick.age}살) 선택`)
+    }
+  }
+
+  // 고정 큐레이션: show가 나가는 턴이면 모델이 무엇을 골랐든 예정된 장면으로 교체한다 —
+  // 지시(ghostPinnedNote)가 1차 방어, 이 교체가 최종 방어. exact=true로 둬 "이때 쯤이지?" 대사가 안 낀다.
+  if (parsed.show && ghostPinnedAges) {
+    const pin = pinnedNextMoment(chapterMoments, f)
+    if (pin) {
+      if (String(parsed.show.id) !== String(pin.id))
+        console.log(`[server] 고정 큐레이션 — show ${parsed.show.id} → ${pin.id}(${pin.age}살) 교체`)
+      parsed.show = { id: pin.id, exact: true }
     }
   }
 
@@ -2512,11 +2800,11 @@ const server = http.createServer(async (req, res) => {
       const text = String(body?.text ?? '').trim()
       if (!text) return sendJson(res, 400, { error: 'text 필요' })
       try {
-        return sendJson(
-          res,
-          200,
-          await ghostBridgeTurn(text, body?.kind === 'event' ? 'event' : 'user')
-        )
+        const out = await ghostBridgeTurn(text, body?.kind === 'event' ? 'event' : 'user')
+        // 촬영용 다시 재생 후보 — 이번 턴에 실제로 소리 낼 대사. 2장 전환 턴은 전환 선언(spinup.say)
+        // → 연출 → 고정 질문(out.say=FUTURE_ASK) 순서라, 마지막에 나오는 out.say를 남긴다.
+        if (out?.say) lastVoice = { text: out.say, gapMs: 800 }
+        return sendJson(res, 200, out)
       } catch (err) {
         console.warn(`[server] 유령 브리지 턴 실패: ${err.message}`)
         return sendJson(res, 500, { error: err.message })
@@ -2698,6 +2986,128 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, reel: reelMediaUrl() })
     }
 
+    // 국면 바로가기(admin "국면 바로가기" 바) — 1차 세션의 모든 순서에 마이크로 점프한다.
+    // 개막 체인은 기존 국면 함수, 2장 전환 체인(future-*)은 위의 미래 점프 체인을 쓴다.
+    // 점프한 지점부터는 원래 흐름 그대로 자동 진행된다(done 신호·폴백 타이머 동일).
+    if (req.method === 'POST' && url.pathname === '/api/session/phase') {
+      const body = await readBody(req)
+      const target = String(body?.target || '')
+      const known = [
+        'spinup',
+        'funeral',
+        'grave',
+        'reel',
+        'ghost',
+        'future-spinup',
+        'future-funeral',
+        'future-reel',
+        'ghost-future',
+        'branched-spinup',
+        'branched-funeral',
+        'branched-grave',
+        'branched-reel',
+        'ghost-branched',
+        'idle'
+      ]
+      if (!known.includes(target)) return sendJson(res, 400, { error: `unknown target: ${target}` })
+      if (target.startsWith('future-') || target === 'ghost-future') {
+        // 미래 릴 내레이션(큐레이션)을 미리 확보 — 프리워밍 캐시가 있으면 즉시, 아니면 2.5초까지만
+        // 기다리고 릴은 조용히 튼다(점프가 생성 지연에 붙들리지 않게).
+        futureRecapCache = await Promise.race([
+          futureRecapFor(library?.personaId ?? '(none)').catch(() => null),
+          new Promise((r) => setTimeout(() => r(futureRecapCache), 2500))
+        ])
+      } else if (target.startsWith('branched-') || target === 'ghost-branched') {
+        // 분기 릴 내레이션 — 1차 세션 중엔 프리워밍이 안 돼 있을 수 있어 여기서 확보한다.
+        if (!branchRecapText)
+          branchRecapText = await Promise.race([
+            futureRecapFor(library?.personaId ?? '(none)', 'branched').catch(() => null),
+            new Promise((r) => setTimeout(() => r(null), 2500))
+          ])
+      } else {
+        demoFlow = 'main'
+        ghostChapterJump = null
+      }
+      clearDemoTimers()
+      if (target === 'spinup') runReelDemo()
+      else if (target === 'funeral') startFuneralPhase()
+      else if (target === 'grave') startGravePhase()
+      else if (target === 'reel') startReelPhase()
+      else if (target === 'ghost') enterGhostPhase()
+      else if (target === 'future-spinup') startFutureSpinupPhase()
+      else if (target === 'future-funeral') startFutureFuneralPhase()
+      else if (target === 'future-reel') startFutureReelPhase()
+      else if (target === 'ghost-future') {
+        demoFlow = 'main'
+        ghostChapterJump = 'future'
+        enterGhostPhase()
+      } else if (target === 'branched-spinup') startBranchedSpinupPhase()
+      else if (target === 'branched-funeral') startBranchedFuneralPhase()
+      else if (target === 'branched-grave') startBranchedGravePhase()
+      else if (target === 'branched-reel') startBranchedReelPhase()
+      else if (target === 'ghost-branched') {
+        demoFlow = 'main'
+        ghostChapterJump = 'branched'
+        enterGhostPhase()
+      } else if (target === 'idle') {
+        // 점프에서 나가기 — 세션 지정(_session.json)은 건드리지 않고 국면만 대기(IDLE)로 되돌린다.
+        // 예약된 참가자 교체(pendingPersonaId)를 취소하지 않는 점만 leaveSession과 다르다.
+        resetGhostConversation()
+        demo = { phase: 'idle', startedAt: Date.now() }
+        broadcast(Channels.REEL_DEMO, demoPayload())
+      }
+      console.log(`[server] 국면 바로가기 → ${target} (현재 국면: ${demo.phase})`)
+      return sendJson(res, 200, { ok: true, target, phase: demo.phase })
+    }
+
+    // 마지막 에이전트 발화 다시 재생(촬영용) — admin "음성 다시" 버튼. 유령 대사·내레이션 구분 없이
+    // 가장 최근에 나간 발화를 렌더러가 내레이션 경로(같은 목소리·이펙트)로 다시 튼다. 몇 번이든 가능.
+    if (req.method === 'POST' && url.pathname === '/api/voice/replay') {
+      await readBody(req)
+      if (!lastVoice?.text)
+        return sendJson(res, 404, { error: '다시 재생할 발화가 아직 없습니다' })
+      broadcast(Channels.REPLAY_VOICE, lastVoice)
+      console.log(`[server] 음성 다시 재생 → ${lastVoice.text.slice(0, 60)}…`)
+      return sendJson(res, 200, { ok: true, text: lastVoice.text })
+    }
+
+    // 고정 큐레이션 설정(촬영·시연) — 장별로 보여줄 나이 3개를 못박는다. body { ages } 또는
+    // { ages: null }(해제). GET은 현재 상태 조회. 유령 대화 중에 켜도 다음 show부터 적용된다.
+    if (url.pathname === '/api/ghost/pinned') {
+      if (req.method === 'GET') return sendJson(res, 200, { pinned: ghostPinnedAges })
+      if (req.method === 'POST') {
+        const body = await readBody(req)
+        if (body?.ages == null) {
+          ghostPinnedAges = null
+          console.log('[server] 고정 큐레이션 해제 — 자유 큐레이션 복귀')
+          return sendJson(res, 200, { ok: true, pinned: null })
+        }
+        const clean = {}
+        for (const k of ['past', 'future', 'branched']) {
+          // 항목 = 나이 숫자 또는 장면 id 문자열(admin 픽커의 직접 지정) — 섞어 써도 된다.
+          const arr = (Array.isArray(body.ages[k]) ? body.ages[k] : [])
+            .map((v) =>
+              typeof v === 'string' && v.trim() && !/^\d+(\.\d+)?$/.test(v.trim())
+                ? v.trim().slice(0, 40)
+                : Number(v)
+            )
+            .filter((v) => typeof v === 'string' || (Number.isFinite(v) && v >= 0 && v <= 120))
+          if (arr.length) clean[k] = arr
+        }
+        if (!Object.keys(clean).length)
+          return sendJson(res, 400, {
+            error: 'ages에 past/future/branched 배열(나이 숫자 또는 장면 id)이 필요합니다'
+          })
+        ghostPinnedAges = clean
+        console.log(
+          `[server] 고정 큐레이션 설정 — ${Object.entries(clean)
+            .map(([k, v]) => `${k}: ${v.join(' · ')}`)
+            .join(' / ')}`
+        )
+        return sendJson(res, 200, { ok: true, pinned: ghostPinnedAges })
+      }
+    }
+
     // reel(회전) 한 바퀴 완료 신호 — 클라이언트가 전 이미지를 1회 순회하면 보낸다(Q/W로 빨라지면 조기 도착).
     // 대화(유령)로 조기 전환. reel 국면일 때만(중복·stale 무시). 기본 속도면 서버 폴백 타이머와 같은 시점.
     if (req.method === 'POST' && url.pathname === '/api/reel-done') {
@@ -2710,14 +3120,22 @@ const server = http.createServer(async (req, res) => {
     // 또는 주마등. startGravePhase가 2차·영상 없음이면 스스로 주마등으로 넘긴다.
     if (req.method === 'POST' && url.pathname === '/api/funeral-done') {
       await readBody(req)
-      if (demo.phase === 'funeral') startGravePhase()
+      // 미래 점프 체인의 90세 장례식은 장지 없이 곧장 미래 릴로(2장 전환 순서),
+      // 분기 점프 체인은 분기 장지로(2차 체험 순서).
+      if (demo.phase === 'funeral')
+        demoFlow === 'future'
+          ? startFutureReelPhase()
+          : demoFlow === 'branched'
+            ? startBranchedGravePhase()
+            : startGravePhase()
       return sendJson(res, 200, { ok: true })
     }
 
     // 장지 영상 종료 + 암전 연출까지 끝났다는 클라이언트 신호 → 주마등 시작(역순 재생).
     if (req.method === 'POST' && url.pathname === '/api/grave-done') {
       await readBody(req)
-      if (demo.phase === 'grave') startReelPhase()
+      if (demo.phase === 'grave')
+        demoFlow === 'branched' ? startBranchedReelPhase() : startReelPhase()
       return sendJson(res, 200, { ok: true })
     }
 

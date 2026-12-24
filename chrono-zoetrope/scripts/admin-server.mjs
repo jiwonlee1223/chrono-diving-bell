@@ -126,6 +126,8 @@ const argOf = (name, fallback) => {
   return i >= 0 ? args[i + 1] : fallback
 }
 const PORT = parseInt(argOf('--port', '8787'), 10)
+// 4창 런타임 서버(server/index.mjs) 주소 — "국면 바로가기" 바가 이리로 프록시된다.
+const RUNTIME_URL = argOf('--runtime', 'http://localhost:8788')
 const LIBRARY = path.resolve(root, argOf('--library', config.outDir))
 const VIEW_ONLY = args.includes('--view-only')
 
@@ -2112,6 +2114,60 @@ const server = http.createServer(async (req, res) => {
     // ── 세션 참가자(연구자용 "로그인") ────────────────────────────────
     // 4창 런타임은 이 선택(_session.json)을 읽어 해당 참가자의 생애를 재생한다.
     // 선택은 오직 여기(연구자 admin)에서만 이뤄진다 — 4창에는 선택 화면이 뜨지 않는다.
+
+    // POST /api/runtime/phase { target } → 런타임 서버 국면 바로가기 프록시.
+    // admin 페이지는 런타임(8788)과 다른 오리진이라 서버가 대신 전달한다.
+    if (req.method === 'POST' && url.pathname === '/api/runtime/phase') {
+      const body = await readBody(req)
+      try {
+        const r = await fetch(`${RUNTIME_URL}/api/session/phase`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {})
+        })
+        const out = await r.json().catch(() => ({}))
+        if (r.ok) logAction(`[세션] 국면 바로가기 → ${body?.target}`)
+        return send(res, r.status, out)
+      } catch (e) {
+        return send(res, 502, {
+          error: `런타임 서버 연결 실패(${RUNTIME_URL}) — 4창 런타임이 켜져 있는지 확인: ${e.message}`
+        })
+      }
+    }
+
+    // POST /api/runtime/replay-voice → 마지막 에이전트 발화 다시 재생(촬영용) 프록시.
+    if (req.method === 'POST' && url.pathname === '/api/runtime/replay-voice') {
+      await readBody(req)
+      try {
+        const r = await fetch(`${RUNTIME_URL}/api/voice/replay`, { method: 'POST' })
+        const out = await r.json().catch(() => ({}))
+        if (r.ok) logAction(`[세션] 음성 다시 재생 → ${String(out.text || '').slice(0, 40)}`)
+        return send(res, r.status, out)
+      } catch (e) {
+        return send(res, 502, {
+          error: `런타임 서버 연결 실패(${RUNTIME_URL}) — 4창 런타임이 켜져 있는지 확인: ${e.message}`
+        })
+      }
+    }
+
+    // /api/runtime/ghost-pinned → 고정 큐레이션(유령이 보여줄 장면 나이 고정) 프록시.
+    if (url.pathname === '/api/runtime/ghost-pinned') {
+      const body = req.method === 'POST' ? await readBody(req) : null
+      try {
+        const r = await fetch(`${RUNTIME_URL}/api/ghost/pinned`, {
+          method: req.method,
+          ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+        })
+        const out = await r.json().catch(() => ({}))
+        if (r.ok && req.method === 'POST')
+          logAction(`[세션] 고정 큐레이션 ${out.pinned ? '설정' : '해제'}`)
+        return send(res, r.status, out)
+      } catch (e) {
+        return send(res, 502, {
+          error: `런타임 서버 연결 실패(${RUNTIME_URL}) — 4창 런타임이 켜져 있는지 확인: ${e.message}`
+        })
+      }
+    }
 
     // GET /api/session → 현재 세션 참가자
     if (req.method === 'GET' && url.pathname === '/api/session') {

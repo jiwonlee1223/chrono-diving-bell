@@ -175,6 +175,259 @@
         opacity: 0.45;
         cursor: default;
       }
+      /* 국면 바로가기 — 1차 세션의 자동 진행 순서 각각에 4창 런타임을 마이크로 점프시키는 전용 바.
+         세션 컨트롤과는 분리된 독립 스트립(헤더 아래) — 세션이 잡혀 있을 때만 나타난다. */
+      #phase-bar {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        padding: 10px 22px;
+        background: linear-gradient(180deg, rgba(20, 22, 26, 0.95), rgba(13, 13, 15, 0.95));
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      }
+      #phase-bar.hidden {
+        display: none;
+      }
+      #phase-bar .pb-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        color: rgba(255, 255, 255, 0.4);
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+      .pb-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .pb-group .pb-cap {
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: rgba(255, 255, 255, 0.42);
+        margin-right: 3px;
+        white-space: nowrap;
+      }
+      .pb-btn {
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        padding: 4px 11px;
+        border-radius: 999px;
+        border: 1px solid rgba(125, 224, 140, 0.35);
+        background: transparent;
+        color: #9be3a6;
+        white-space: nowrap;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      .pb-btn:hover {
+        background: rgba(110, 220, 130, 0.14);
+        border-color: rgba(125, 224, 140, 0.7);
+      }
+      .pb-btn:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      /* 2장(미래) 계열은 분기 미래와 같은 보라 — 과거/개막 계열(초록)과 시각적으로 가른다. */
+      .pb-group.pb-future {
+        border-color: rgba(178, 140, 255, 0.22);
+        background: rgba(178, 140, 255, 0.05);
+      }
+      .pb-group.pb-future .pb-btn {
+        border-color: rgba(185, 140, 255, 0.4);
+        color: #c9a8ff;
+      }
+      .pb-group.pb-future .pb-btn:hover {
+        background: rgba(178, 140, 255, 0.14);
+        border-color: rgba(185, 140, 255, 0.75);
+      }
+      .pb-arrow {
+        color: rgba(255, 255, 255, 0.25);
+        font-size: 12px;
+      }
+      /* 2차 분기 국면 — 장면 뷰의 분기 탭과 같은 진보라 계열(2장 전환의 연보라와 구분). */
+      .pb-group.pb-branch {
+        border-color: rgba(150, 100, 235, 0.25);
+        background: rgba(150, 100, 235, 0.06);
+      }
+      .pb-group.pb-branch .pb-btn {
+        border-color: rgba(160, 110, 245, 0.45);
+        color: #b98cff;
+      }
+      .pb-group.pb-branch .pb-btn:hover {
+        background: rgba(150, 100, 235, 0.16);
+        border-color: rgba(160, 110, 245, 0.8);
+      }
+      /* 고정 큐레이션 토글 — 청록. 켜져 있으면 채워진 상태로 표시. */
+      .pb-group.pb-pin {
+        border-color: rgba(110, 210, 220, 0.22);
+        background: rgba(110, 210, 220, 0.05);
+      }
+      .pb-group.pb-pin .pb-btn {
+        border-color: rgba(120, 215, 225, 0.4);
+        color: #86dde6;
+      }
+      .pb-group.pb-pin .pb-btn:hover {
+        background: rgba(110, 210, 220, 0.14);
+        border-color: rgba(120, 215, 225, 0.75);
+      }
+      .pb-group.pb-pin .pb-btn.active {
+        background: rgba(110, 210, 220, 0.22);
+        border-color: rgba(120, 215, 225, 0.9);
+        color: #c8f3f8;
+      }
+      /* 고정 큐레이션 장면 픽커 — 전체 생성 리스트에서 각 장 3장씩 직접 지정하는 모달. */
+      #pinpick {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        background: rgba(0, 0, 0, 0.75);
+        align-items: center;
+        justify-content: center;
+      }
+      #pinpick.show {
+        display: flex;
+      }
+      .pp-box {
+        width: min(1100px, 94vw);
+        max-height: 90vh;
+        display: flex;
+        flex-direction: column;
+        background: #131316;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .pp-head,
+      .pp-foot {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+      }
+      .pp-head {
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .pp-foot {
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        justify-content: flex-end;
+      }
+      .pp-head .pp-hint {
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.5);
+      }
+      .pp-head #pp-close {
+        margin-left: auto;
+      }
+      .pp-body {
+        overflow-y: auto;
+        padding: 10px 16px 16px;
+      }
+      .pp-chapter h3 {
+        font-size: 13px;
+        margin: 12px 0 6px;
+        color: #9be3a6;
+      }
+      .pp-chapter.future h3 {
+        color: #c9a8ff;
+      }
+      .pp-chapter.branch h3 {
+        color: #b98cff;
+      }
+      .pp-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 8px;
+      }
+      .pp-cell {
+        position: relative;
+        cursor: pointer;
+        border: 2px solid transparent;
+        border-radius: 8px;
+        overflow: hidden;
+        background: #0c0c0e;
+      }
+      .pp-cell img {
+        width: 100%;
+        aspect-ratio: 4 / 1;
+        object-fit: cover;
+        display: block;
+      }
+      .pp-cell .pp-cap {
+        font-size: 11px;
+        color: rgba(255, 255, 255, 0.6);
+        padding: 3px 6px;
+      }
+      .pp-cell.sel {
+        border-color: #6ed2dc;
+      }
+      .pp-cell .pp-ord {
+        position: absolute;
+        top: 5px;
+        left: 5px;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #6ed2dc;
+        color: #08262a;
+        font-size: 12px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #pp-count {
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.55);
+        margin-right: auto;
+      }
+      #pp-apply {
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        padding: 7px 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(120, 215, 225, 0.5);
+        background: transparent;
+        color: #86dde6;
+      }
+      #pp-apply:hover {
+        background: rgba(110, 210, 220, 0.14);
+      }
+      /* 점프 나가기 — 대기(IDLE) 복귀. 초록/보라 점프 계열과 구분되는 붉은 톤. */
+      .pb-group.pb-exit {
+        margin-left: auto;
+        border-color: rgba(255, 120, 120, 0.22);
+        background: rgba(255, 120, 120, 0.05);
+      }
+      .pb-group.pb-exit .pb-btn {
+        border-color: rgba(255, 130, 130, 0.4);
+        color: #ff9d9d;
+      }
+      .pb-group.pb-exit .pb-btn:hover {
+        background: rgba(255, 120, 120, 0.14);
+        border-color: rgba(255, 130, 130, 0.75);
+      }
+      /* 촬영용 음성 다시 재생 — 점프 계열과 구분되는 호박색. */
+      .pb-group.pb-voice {
+        border-color: rgba(255, 195, 110, 0.25);
+        background: rgba(255, 195, 110, 0.05);
+      }
+      .pb-group.pb-voice .pb-btn {
+        border-color: rgba(255, 200, 120, 0.45);
+        color: #ffca7a;
+      }
+      .pb-group.pb-voice .pb-btn:hover {
+        background: rgba(255, 195, 110, 0.14);
+        border-color: rgba(255, 200, 120, 0.8);
+      }
       /* 장면 뷰 탭바 — 분기 미래가 있으면 스크롤이 배로 길어지므로, 운명적/분기 섹션을 탭으로 전환한다. */
       .scene-tabs {
         display: flex;
@@ -904,6 +1157,66 @@
             />
           </span>
         </header>
+        <!-- 국면 바로가기 — 1차 세션의 자동 진행 순서(스핀업→장례식→장지→주마등→유령 1장→
+             2장 전환(미래 스핀업→미래 장례식→미래 릴)→유령 2장) 어디로든 바로 점프.
+             점프한 지점부터는 원래 흐름 그대로 자동으로 이어진다. 항상 노출 — 세션 미설정이면
+             런타임에 마지막으로 로드된 참가자 기준으로 재생된다. -->
+        <section id="phase-bar">
+          <span class="pb-title">국면 바로가기</span>
+          <div class="pb-group">
+            <span class="pb-cap">개막</span>
+            <button class="pb-btn" data-phase="spinup" title="실타래 배속 감김부터 — 사실상 세션 처음부터 재생">스핀업</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="funeral" title="현재 장례식 영상 + 내레이션 국면으로 점프">장례식</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="grave" title="장지(묘비석 파노라마) 영상 국면으로 점프">장지</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="reel" title="과거 릴 필름스트립(주마등) + 삶 회고 국면으로 점프">주마등</button>
+          </div>
+          <div class="pb-group">
+            <span class="pb-cap">1장</span>
+            <button class="pb-btn" data-phase="ghost" title="유령 대화 1장(과거 회귀)으로 점프 — 개막 질문부터 새 대화">유령·과거</button>
+          </div>
+          <div class="pb-group pb-future">
+            <span class="pb-cap">2장 전환</span>
+            <button class="pb-btn" data-phase="future-spinup" title="2장 전환 연출을 처음부터 — 실타래 감아올림 → 90세 장례식 → 미래 릴 → 유령 2장">미래 스핀업</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="future-funeral" title="90세(미래) 장례식 영상으로 점프 — 이후 미래 릴 → 유령 2장">미래 장례식</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="future-reel" title="미래 릴 필름스트립 + 미래 큐레이션으로 점프 — 1사이클 후 유령 2장">미래 릴</button>
+          </div>
+          <div class="pb-group pb-future">
+            <span class="pb-cap">2장</span>
+            <button class="pb-btn" data-phase="ghost-future" title="유령 대화 2장(미래)으로 점프 — 개막은 2장 고정 질문(FUTURE_ASK)">유령·미래</button>
+          </div>
+          <!-- 2차 체험(분기 미래) 국면 — 세션 지정이 1차여도 분기 판으로 강제 재생 -->
+          <div class="pb-group pb-branch">
+            <span class="pb-cap">2차 분기</span>
+            <button class="pb-btn" data-phase="branched-spinup" title="2차 체험 개막을 처음부터 — 스핀업 → 분기 장례식 → 분기 장지 → 분기 릴(지지직 fork) → 유령(분기)">분기 스핀업</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="branched-funeral" title="분기 장례식(90세, 잘 풀린 갈래) 영상으로 점프">분기 장례식</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="branched-grave" title="분기 장지(1차와 다른 안식처) 영상으로 점프">분기 장지</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="branched-reel" title="분기 릴(지지직 fork 연출 + 분기 큐레이션)로 점프 — 1사이클 후 유령(분기)">분기 릴</button>
+            <span class="pb-arrow">→</span>
+            <button class="pb-btn" data-phase="ghost-branched" title="유령 대화 2차(분기 미래 큐레이션)로 점프 — 세션 지정이 1차여도 2차 플로우로 시작">유령·분기</button>
+          </div>
+          <!-- 고정 큐레이션(촬영·시연) — 유령이 보여줄 9장(과거 3·미래 3·분기 3)의 나이를 못박는다 -->
+          <div class="pb-group pb-pin">
+            <button class="pb-btn" id="ghost-pin" title="유령이 보여줄 장면을 나이 프리셋으로 고정합니다 — 과거: 4살·고등학생(15)·결혼식(28) / 미래·분기: 60살·70대(손주)·죽기 직전(90). 다시 누르면 자유 큐레이션으로 복귀">🎯 고정 장면</button>
+            <button class="pb-btn" id="ghost-pin-pick" title="전체 생성 리스트에서 유령이 보여줄 장면 9개(과거 3·미래 3·분기 3)를 직접 골라 고정합니다">장면 지정…</button>
+          </div>
+          <!-- 점프에서 나가기 — 세션 지정은 유지한 채 국면만 대기(IDLE)로 -->
+          <div class="pb-group pb-exit">
+            <button class="pb-btn" data-phase="idle" title="현재 국면을 끝내고 대기(IDLE)로 되돌립니다 — 세션 지정은 유지됩니다">⏹ 나가기</button>
+          </div>
+          <!-- 촬영용 — 방금 나온 유령 대사/내레이션을 몇 번이든 다시 재생 -->
+          <div class="pb-group pb-voice">
+            <span class="pb-cap">촬영</span>
+            <button class="pb-btn" id="voice-replay" title="방금 재생된 에이전트 발화(유령 대사·내레이션)를 4창에서 다시 재생합니다 — 촬영용, 몇 번이든 가능">🔁 음성 다시</button>
+          </div>
+        </section>
         <section id="queue-panel" class="hidden">
           <div class="qhead">
             <h2>생성 큐</h2>
@@ -940,6 +1253,21 @@
           <span class="fp-picks" id="fp-picks">담은 사진 없음</span>
           <button id="fp-file" title="제출 사진에 쓸 만한 게 없을 때 PC의 이미지 파일로 교체합니다">PC 파일 업로드</button>
           <button id="fp-apply" disabled>이 사진으로 교체</button>
+        </div>
+      </div>
+    </div>
+    <!-- 고정 큐레이션 장면 픽커 — 전체 생성 리스트에서 과거/미래/분기 각 3장을 순서대로 지정 -->
+    <div id="pinpick">
+      <div class="pp-box">
+        <div class="pp-head">
+          <b>고정 장면 지정</b>
+          <span class="pp-hint">각 장에서 3장씩, 누르는 순서대로 1→2→3번이 됩니다 (다시 누르면 해제). 영상이 아직 없는 장면은 그 나이의 다른 장면으로 폴백됩니다.</span>
+          <button id="pp-close">닫기</button>
+        </div>
+        <div class="pp-body" id="pp-body"></div>
+        <div class="pp-foot">
+          <span id="pp-count"></span>
+          <button id="pp-apply">이 장면들로 고정</button>
         </div>
       </div>
     </div>
@@ -1193,6 +1521,8 @@
           ? '2차 체험 — 분기 미래(다른 삶의 장례식·현재→90세 릴)를 재생합니다'
           : '분기 미래(3차 플로우) 생성이 아직 없습니다 — 유령 대화 기록으로 분기 미래를 먼저 생성하세요'
         clearBtn.classList.toggle('hidden', !sessionPid) // 세션 있을 때만 '나가기' 노출
+        // 국면 바로가기 바는 항상 노출 — 세션이 없어도 런타임에 마지막으로 로드된 참가자로 점프된다.
+        $('#phase-bar').classList.remove('hidden')
       }
 
       // 서버에서 현재 세션 선택을 읽어 온다 (초기 로드 시).
@@ -2629,6 +2959,156 @@
           setStatus(`세션 설정 실패: ${e.message}`)
         }
       }
+      // 국면 바로가기 — 각 순서 버튼이 런타임 서버(/api/session/phase 프록시)로 점프를 보낸다.
+      // 점프한 지점부터는 원래 자동 진행이 그대로 이어진다(done 신호·폴백 타이머 동일).
+      document.querySelectorAll('#phase-bar .pb-btn[data-phase]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          const target = b.dataset.phase
+          b.disabled = true
+          try {
+            await api('/api/runtime/phase', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ target })
+            })
+            setStatus(`국면 바로가기 → ${b.textContent.trim()} (점프 지점부터 자동 진행)`)
+          } catch (e) {
+            setStatus(`국면 바로가기 실패: ${e.message}`)
+          }
+          b.disabled = false
+        })
+      )
+      // 고정 큐레이션(촬영·시연) — 유령이 보여줄 9장의 나이를 못박는다. 나이는 장면 id와 달리
+      // 참가자·재생성에 무관한 좌표라, 서버가 그 나이에 가장 가까운 장면으로 해석한다.
+      // 박서연 샘플 기준: 과거 4살(유년)·15살(고등학생)·28살(결혼식) / 미래·분기 60살·71살(손주 무렵)·90살(죽기 직전).
+      const GHOST_PIN_PRESET = {
+        past: [4, 15, 28],
+        future: [60, 71, 90],
+        branched: [60, 71, 90]
+      }
+      let ghostPinActive = false
+      function renderGhostPin() {
+        $('#ghost-pin').classList.toggle('active', ghostPinActive)
+        $('#ghost-pin').textContent = ghostPinActive ? '🎯 고정 장면 ON' : '🎯 고정 장면'
+      }
+      // 초기 로드 시 런타임의 현재 상태를 반영(런타임이 꺼져 있으면 조용히 OFF 표시).
+      api('/api/runtime/ghost-pinned')
+        .then((s) => {
+          ghostPinActive = !!s.pinned
+          renderGhostPin()
+        })
+        .catch(() => {})
+      $('#ghost-pin').addEventListener('click', async () => {
+        const b = $('#ghost-pin')
+        b.disabled = true
+        try {
+          const out = await api('/api/runtime/ghost-pinned', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ages: ghostPinActive ? null : GHOST_PIN_PRESET })
+          })
+          ghostPinActive = !!out.pinned
+          renderGhostPin()
+          setStatus(
+            ghostPinActive
+              ? '고정 장면 ON — 과거 4·15·28살 / 미래·분기 60·71·90살 (다음 show부터 적용)'
+              : '고정 장면 OFF — 자유 큐레이션 복귀'
+          )
+        } catch (e) {
+          setStatus(`고정 장면 설정 실패: ${e.message}`)
+        }
+        b.disabled = false
+      })
+      // 장면 픽커 — 전체 생성 리스트(현재 보고 있는 참가자의 manifest)에서 과거/미래/분기
+      // 각 3장을 클릭 순서대로 지정해 고정 큐레이션으로 보낸다(서버는 id를 그대로 못박는다).
+      const ppSel = { past: [], future: [], branched: [] } // 장별 선택된 장면 id (클릭 순서 = 재생 순서)
+      const PP_CHAPTERS = [
+        ['past', '1장 · 과거 (3장)', ''],
+        ['future', '2장 · 미래 (3장)', 'future'],
+        ['branched', '2차 · 분기 미래 (3장)', 'branch']
+      ]
+      function ppRender() {
+        const body = $('#pp-body')
+        body.innerHTML = ''
+        const imgs = (manifest?.images || []).filter((im) => !im.failed && im.file)
+        const pool = {
+          past: imgs.filter((im) => !im.branch && im.isPast),
+          future: imgs.filter((im) => !im.branch && !im.isPast),
+          branched: imgs.filter((im) => im.branch)
+        }
+        for (const [key, label, cls] of PP_CHAPTERS) {
+          const sec = document.createElement('div')
+          sec.className = `pp-chapter ${cls}`
+          sec.innerHTML = `<h3>${label}</h3>`
+          const grid = document.createElement('div')
+          grid.className = 'pp-grid'
+          if (!pool[key].length)
+            grid.innerHTML = `<span style="font-size:12px;color:#777">생성된 장면 없음</span>`
+          for (const im of pool[key]) {
+            const ord = ppSel[key].indexOf(String(im.id))
+            const cell = document.createElement('div')
+            cell.className = 'pp-cell' + (ord >= 0 ? ' sel' : '')
+            cell.innerHTML =
+              `<img src="${imgUrl(im)}" loading="lazy" />` +
+              (ord >= 0 ? `<span class="pp-ord">${ord + 1}</span>` : '') +
+              `<div class="pp-cap">${im.id} · ${im.age}살 · ${im.year}년</div>`
+            cell.addEventListener('click', () => {
+              const id = String(im.id)
+              const i = ppSel[key].indexOf(id)
+              if (i >= 0) ppSel[key].splice(i, 1)
+              else if (ppSel[key].length < 3) ppSel[key].push(id)
+              ppRender()
+            })
+            grid.appendChild(cell)
+          }
+          sec.appendChild(grid)
+          body.appendChild(sec)
+        }
+        $('#pp-count').textContent =
+          `선택: 과거 ${ppSel.past.length}/3 · 미래 ${ppSel.future.length}/3 · 분기 ${ppSel.branched.length}/3`
+        $('#pp-apply').disabled = !ppSel.past.length && !ppSel.future.length && !ppSel.branched.length
+      }
+      $('#ghost-pin-pick').addEventListener('click', () => {
+        if (!manifest?.images?.length) return setStatus('먼저 왼쪽에서 참가자를 선택하세요 (생성된 장면이 필요합니다)')
+        ppRender()
+        $('#pinpick').classList.add('show')
+      })
+      $('#pp-close').addEventListener('click', () => $('#pinpick').classList.remove('show'))
+      $('#pp-apply').addEventListener('click', async () => {
+        const ages = {}
+        for (const k of ['past', 'future', 'branched']) if (ppSel[k].length) ages[k] = ppSel[k]
+        try {
+          const out = await api('/api/runtime/ghost-pinned', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ages })
+          })
+          ghostPinActive = !!out.pinned
+          renderGhostPin()
+          $('#pinpick').classList.remove('show')
+          setStatus(
+            `고정 장면 지정 완료 — ` +
+              Object.entries(ages)
+                .map(([k, v]) => `${k === 'past' ? '과거' : k === 'future' ? '미래' : '분기'} ${v.join('→')}`)
+                .join(' / ') +
+              ' (다음 show부터 이 순서로 재생·에이전트 대사도 이 장면 기준)'
+          )
+        } catch (e) {
+          setStatus(`고정 장면 지정 실패: ${e.message}`)
+        }
+      })
+      // 촬영용 음성 다시 재생 — 런타임이 기억하는 마지막 발화(유령 대사·내레이션)를 4창에서 다시 튼다.
+      $('#voice-replay').addEventListener('click', async () => {
+        const b = $('#voice-replay')
+        b.disabled = true
+        try {
+          const out = await api('/api/runtime/replay-voice', { method: 'POST' })
+          setStatus(`음성 다시 재생 → "${String(out.text || '').slice(0, 50)}…"`)
+        } catch (e) {
+          setStatus(`음성 다시 재생 실패: ${e.message}`)
+        }
+        b.disabled = false
+      })
       $('#session-set').addEventListener('click', () => setSession('first'))
       $('#session-set2').addEventListener('click', () => setSession('second'))
       // 세션 나가기 — 현재 선택 해제. 런타임은 대기(IDLE)로 복귀.

@@ -180,6 +180,12 @@ idle
 장례식은 총 2회(도입부 present + 2장 전환 future), 장지는 도입부 1회. 도입부가 `present`(지금 죽었다면)인 이유는 뒤따르는 주마등이 탄생~현재라 시간대가 맞기 때문 — `montage.json demo.funeralVariant: "future"`로 90세판 개막도 가능.
 장례식·장지 영상이 아직 없으면(승인·영상화 전) 그 국면을 건너뛴다 — 전시가 멈추지 않는 게 우선. 국면 전환마다 ESP32 돔 안무 시리얼 송신.
 
+**국면 바로가기(2026-09-02)** — admin 헤더 아래 전용 바(세션 설정 시 노출)에서 위 순서 어디로든 마이크로 점프할 수 있다. admin이 `POST /api/runtime/phase {target}`(admin-server 프록시, `--runtime` 기본 `http://localhost:8788`) → 런타임 `POST /api/session/phase`. target: `spinup`·`funeral`·`grave`·`reel`·`ghost`(1장) / `future-spinup`·`future-funeral`·`future-reel`(2장 전환 연출을 국면 기계로 재현, `demoFlow='future'` — 장지 없음·내레이션은 미래 큐레이션) / `ghost-future`(유령 세션이 2장부터 시작, 개막=FUTURE_ASK). 점프 지점부터는 원래 done 신호·폴백 타이머로 자동 진행이 이어진다. 바는 항상 노출(세션 미설정이면 런타임에 마지막으로 로드된 참가자 기준). target `idle`(⏹ 나가기 버튼)은 세션 지정은 유지한 채 국면만 대기(IDLE)로 되돌린다. **2차 분기 체인**(진보라 그룹): `branched-spinup`·`branched-funeral`·`branched-grave`·`branched-reel`·`ghost-branched` — 세션 지정이 1차여도 2차 체험 국면(분기 판·fork 연출·우주 배경음)을 `demoFlow='branched'`로 강제 재현하고, `ghost-branched`는 `ghostChapterJump='branched'`로 buildGhostContext의 flow를 'future'로 강제해 유령이 2차(분기 큐레이션) 플로우로 시작한다. **1차/2차 멘트 혼선 가드**: `ghostFlow.flowKey`에 대화 발급 시점의 flow를 새겨두고, 턴마다 현재 flow와 대조해 어긋나면(대화 중 세션 전환·점프 해제 등) 그 턴은 조용히 버린다 — 1차 페르소나·연대기로 2차 대사가 만들어지는 일을 차단.
+
+**고정 큐레이션(촬영·시연, 2026-09-02)** — 같은 바의 청록 "🎯 고정 장면" 토글. 유령이 보여줄 9장(1장 과거 3 + 2장 미래 3 + 2차 분기 3)의 **나이**를 못박는다(admin 프리셋: 과거 4·15·28 / 미래·분기 60·71·90 — 박서연 샘플 기준). admin `POST /api/runtime/ghost-pinned {ages}` → 런타임 `POST /api/ghost/pinned`(`{ages:null}`=해제, GET=조회) → 서버 `ghostPinnedAges`. 이중 방어: ① 단계 지시 뒤에 "다음 show는 반드시 id X" 한 줄 주입(ghostPinnedNote — 대사 일관성), ② show 해석 직전에 모델이 고른 id를 예정 나이에 가장 가까운 미시청 장면으로 강제 교체(exact=true). 항목은 나이 숫자 또는 **장면 id 문자열**(섞어도 됨) — "장면 지정…" 버튼의 픽커가 현재 보고 있는 참가자의 전체 생성 리스트(과거/미래/분기 3열 썸네일)에서 각 3장을 클릭 순서대로 골라 id로 보낸다. id가 카탈로그에 없으면(영상 미준비·이미 시청) 그 장면의 나이로 폴백. 대화 진행 골격(질문·박자)은 그대로고, 지정 장면의 scene 텍스트가 상황 알림으로 들어가 유령의 묘사·대사도 그 장면 기준으로 나온다.
+
+**음성 다시 재생(촬영용, 2026-09-02)** — 같은 바의 호박색 "🔁 음성 다시" 버튼. 서버가 마지막 에이전트 발화를 `lastVoice`로 추적(장례식·릴 내레이션 = demoPayload, 유령 개막 발화 = 세션 발급, 유령 대사 = `/api/ghost/turn` 응답의 say) → admin `POST /api/runtime/replay-voice` → 런타임 `POST /api/voice/replay` → SSE `REPLAY_VOICE {text, gapMs}` → 렌더러가 내레이션 경로(문장 단위 TTS + 정적 스케줄, 같은 목소리·이펙트 체인)로 재생. 국면은 건드리지 않으며 몇 번이든 반복 가능.
+
 **2차 체험(experience='second')은 한 바퀴만 돈다** — 과거 장 없음:
 ```
 spinup → branched funeral(분기 90세 장례식) → branched grave(분기 장지)
@@ -389,6 +395,7 @@ flow: "past"             수동 오버라이드용 — 실제로는 admin이 지
   - `say` = 지금 음성으로 말할 두~다섯 문장 / `show` = 새로 띄울 장면(없으면 생략) / `q` = 방금 쓴 본질문 id(서버가 추적해 "이미 던졌다" 표시)
 - **show 검증**: 카탈로그에 없으면 나이 근접 장면으로 폴백(`exact=false`). 금지된 show(이미 보여준 장면·상황 알림 턴의 에코)나 **약속만 하고 show 누락**("기다려봐" 발화인데 show 없음)이면 교정 지시를 붙여 1회 재생성하고, 재시도도 어기면 show만 버린다
 - **부수 출력**: 전 대화가 Firestore `ghostTranscripts`에 **세션 키별로** 업서트 → **3차 합성(C1)의 1순위 재료**. 세션 키를 나누므로 재방문해도 이전 대화가 덮이지 않는다
+- **로컬 텍스트 사본(2026-12-03, .txt 추가 12-07)**: 같은 시점에 `chrono-zoetrope/transcripts/<pid>/<시작시각>_<1차|2차>.md`와 `.txt`도 턴마다 통째로 다시 쓴다(md: `**사용자** : "…"` / `**에이전트** : "…"`, txt: `[시각] 사용자 : "…"` 서식 없는 판. 장면 전환은 한 줄, '상황' 알림은 제외). Firebase 연결과 무관하게 남는다. 형식은 `src/main/transcript-markdown.js` 한 곳, 지난 대화 일괄 내보내기는 `node scripts/export-ghost-transcripts.mjs [pid…] [--force]` — 기본은 이미 있는 파일을 건너뛴다(손으로 다듬은 기록 보호)
 - **모델**: `gemini-3.6-flash` (thinkingBudget 0 — 대화는 저지연이 생명)
 
 ### 고정 발화 (LLM 미사용 상수)

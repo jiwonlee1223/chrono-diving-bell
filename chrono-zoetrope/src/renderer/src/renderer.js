@@ -8,7 +8,7 @@
 // 2) 실린더 메시에 재료를 감고(4타일 공유), 4개 프로젝터 카메라로 각 타일에 렌더한다.
 //    - IDLE/ENTRY/EXIT: thread 앰비언트
 //    - ZOETROPE 이후: 몽타주 재료 (라이브러리 이미지 고속 교체 → 멈춤 블러 → 영상 크로스페이드)
-// 3) V(펼친 파노라마 프리뷰 ↔ 실린더 예왜곡)·Space(재생/정지)·Enter(멈춤/진입/재개)는 페이지 keydown.
+// 3) V(펼친 파노라마 프리뷰 ↔ 실린더 예왜곡)·Space(주마등 릴 멈춤/재개)·Enter(멈춤/진입/재개)는 페이지 keydown.
 //
 // 시간·상태는 전부 server가 소유한다(§7). 이 파일은 유효 시간과 상태를 받아 그리기만 한다.
 
@@ -261,7 +261,10 @@ async function main() {
       }
       const offset = Math.max(0, seekSec) % dur // 새로고침 재개 — loop 위상으로 사영
       scheduleCycle(ctx.currentTime, offset)
-      console.log('[spinup-sfx] 천둥 크로스페이드 루프 시작' + (offset ? ` (offset ${offset.toFixed(1)}s)` : ''))
+      console.log(
+        '[spinup-sfx] 천둥 크로스페이드 루프 시작' +
+          (offset ? ` (offset ${offset.toFixed(1)}s)` : '')
+      )
     }
     // 페이드아웃으로 멈춘다 — 국면 전환으로 끊길 때도 천둥이 뚝 끊기지 않는다.
     function stop() {
@@ -525,7 +528,14 @@ async function main() {
   //   convoVideoActive를 켜야 실린더에 그려진다. 끝나면 Promise가 resolve된다(대화가 이어짐).
   function playFuneralOnce(
     url,
-    { seekSec = 0, blackoutMs = 1600, sceneMs = FUNERAL_SCENE_MS, convo = false, holdUntil, onDone } = {}
+    {
+      seekSec = 0,
+      blackoutMs = 1600,
+      sceneMs = FUNERAL_SCENE_MS,
+      convo = false,
+      holdUntil,
+      onDone
+    } = {}
   ) {
     let settled = false
     let resolveDone
@@ -545,7 +555,8 @@ async function main() {
       await tvOff({ totalMs: blackoutMs })
       teardownVideo()
       if (convo) convoVideoActive = false
-      else if (onDone) onDone() // 장지(grave) 국면 등 — 완료 신호를 호출부가 정한다
+      else if (onDone)
+        onDone() // 장지(grave) 국면 등 — 완료 신호를 호출부가 정한다
       else window.zoetrope.sendFuneralDone?.()
       resolveDone()
       return done
@@ -871,6 +882,66 @@ async function main() {
   }
   // 필름 롤 연출(montage.json demo.filmLook, 기본 on) — 스트립 합성(퍼포레이션)과 셰이더 질감을 함께 켠다.
   const filmLook = montage?.config?.filmLook !== false
+  // ---- 주마등 릴 일시정지(Space, 2026-09-09) ------------------------------
+  // 릴은 벽시계(performance.now())에 얹혀 흐른다(filmstrip.startMs · rotate.startMs). 그래서 정지는
+  // "시계를 멈추는" 대신 **정지한 만큼 기준 시각을 앞으로 밀어** 경과(turns)를 그대로 얼린다 —
+  // 위상 점프도, 완료 신호(doneSent) 오발도 없다. 영상 릴(videoEl)과 내레이션은 그냥 pause한다.
+  // 릴이 아닌 국면에서 누르면 기존 개발용 동작(서버 togglePlay)으로 넘긴다.
+  let reelPaused = false
+  let reelLoop = false //   릴 반복재생(L) — 1사이클이 끝나도 완료 신호를 보내지 않고 처음부터 다시 돈다.
+  let pausedBeatMs = 0 //   정지 중 heartbeat 시각(실시간). 정지해도 서버 deadman이 국면을 넘기지 않게.
+  function reelActive() {
+    return !!(filmstrip || rotate || videoEl)
+  }
+  // 정지 중 매 프레임 호출 — 릴 관련 기준 시각을 델타만큼 밀어 경과 시간을 고정한다.
+  function shiftReelClocks(dtMs) {
+    if (dtMs <= 0) return
+    for (const o of [filmstrip, rotate]) {
+      if (!o) continue
+      o.startMs += dtMs
+      if (o.lastTickMs) o.lastTickMs += dtMs
+      if (o._logMs) o._logMs += dtMs
+      if (o.xfadeStartMs) o.xfadeStartMs += dtMs
+      if (o.fadeOutStartMs) o.fadeOutStartMs += dtMs
+      if (o.strip?.frames) {
+        for (const f of o.strip.frames) if (f.fadeStartMs) f.fadeStartMs += dtMs
+      }
+    }
+  }
+  function setReelPaused(on) {
+    reelPaused = on
+    pausedBeatMs = performance.now()
+    if (videoEl) {
+      if (on) videoEl.pause()
+      else videoEl.play().catch(() => {})
+    }
+    if (narrationAudio) {
+      // onpause가 그 문장을 '끝난 것'으로 처리하지 않게 표식을 달고 멈춘다(playChunk 참고).
+      narrationAudio.__reelPaused = on
+      try {
+        if (on) narrationAudio.pause()
+        else narrationAudio.play().catch(() => {})
+      } catch {}
+    }
+    showVolHud(on ? '⏸ 릴 일시정지 (Space)' : '▶ 릴 재생')
+  }
+  function toggleReelPause() {
+    if (!reelActive() && !reelPaused) return false // 릴이 없으면 호출부가 기존 동작으로
+    setReelPaused(!reelPaused)
+    return true
+  }
+  // 릴 반복재생(L) — 켜면 1사이클이 끝나도 완료 신호(reel-done)를 보내지 않고 처음부터 다시 돈다.
+  // 서버 heartbeat는 계속 나가므로 deadman도 국면을 넘기지 않는다. 끄면 다음 사이클 끝에 평소대로 전환.
+  function toggleReelLoop() {
+    reelLoop = !reelLoop
+    if (videoEl) {
+      videoEl.loop = reelLoop
+      if (reelLoop && videoEl.ended) videoEl.play().catch(() => {})
+    }
+    showVolHud(reelLoop ? '🔁 릴 반복재생 ON (L)' : '🔁 릴 반복재생 OFF — 이번 바퀴 끝에 전환')
+    return reelActive()
+  }
+
   function stopFilmstrip() {
     setReelScale(false) // rotate=null 경로들도 stopFilmstrip을 거치므로 여기서 함께 원복
     if (montageMaterial) montageMaterial.uniforms.uFilmLook.value = 0
@@ -1181,10 +1252,13 @@ async function main() {
     const run = narrationRun
     const wait = (ms) =>
       new Promise((r) => {
-        narrationTimer = setTimeout(() => {
-          narrationTimer = 0
-          r()
-        }, Math.max(0, ms))
+        narrationTimer = setTimeout(
+          () => {
+            narrationTimer = 0
+            r()
+          },
+          Math.max(0, ms)
+        )
       })
     const playChunk = (chunk) =>
       new Promise((resolve) => {
@@ -1208,7 +1282,9 @@ async function main() {
         }
         a.onended = done
         a.onerror = done
-        a.onpause = done
+        a.onpause = () => {
+          if (!a.__reelPaused) done() // 릴 일시정지로 인한 pause는 문장 종료가 아니다
+        }
         a.play().catch(done) // 자동재생 차단·TTS 실패 — 그 문장만 건너뛰고 국면은 그대로 진행(§1: 자막 폴백 없음)
       })
     return new Promise((resolve) => {
@@ -1303,7 +1379,11 @@ async function main() {
       // 내레이션(5초 정적 뒤 "여긴 너의 장례식이야" + 조문객 멘트) — 끝날 때까지 장면을 붙든다.
       const funeralNarr =
         !immediate && payload?.narration
-          ? playNarration(payload.narration, payload?.narrationDelayMs ?? 0, payload?.narrationGapMs ?? 0)
+          ? playNarration(
+              payload.narration,
+              payload?.narrationDelayMs ?? 0,
+              payload?.narrationGapMs ?? 0
+            )
           : null
       playFuneralOnce(payload?.url, {
         seekSec: elapsedSec, // 새로고침 재개 — 등속이라 경과 시간이 곧 재생 위치
@@ -1389,6 +1469,15 @@ async function main() {
     }
   }
   window.zoetrope.onReelDemo?.((payload) => applyDemo(payload, false))
+
+  // 마지막 에이전트 발화 다시 재생(촬영용) — admin "음성 다시" 버튼. 유령 대사·내레이션 구분 없이
+  // 내레이션 경로(문장 단위 TTS + 정적 스케줄, 같은 목소리·이펙트 체인)로 재생한다.
+  // 진행 중이던 내레이션은 playNarration이 스스로 끊고 새로 시작한다. 국면은 건드리지 않는다.
+  window.zoetrope.onReplayVoice?.((p) => {
+    if (!p?.text) return
+    console.log('[renderer] 음성 다시 재생:', String(p.text).slice(0, 60))
+    playNarration(p.text, 0, p.gapMs ?? 800)
+  })
 
   // [debug] 콘솔 진단용 — window.__cdbState()로 데모/필름스트립 상태를 본다(전시 동작 무관).
   window.__cdbState = () => ({
@@ -1527,6 +1616,15 @@ async function main() {
     const eff = effSeconds()
     // 실타래 시계를 배속만큼 적분(가속 연출). 배속이 변해도 위상 점프 없음.
     const nowMs = performance.now()
+    if (reelPaused) {
+      shiftReelClocks(nowMs - lastFrameMs) // 릴 정지 — 기준 시각을 밀어 경과를 고정
+      // 멈춰 있는 동안에도 heartbeat는 보낸다 — 안 보내면 서버 deadman(무응답 폴백)이 다음 국면으로 넘긴다.
+      const owner = filmstrip || rotate
+      if (owner && !filmstrip?.onDone && !owner.doneSent && nowMs - pausedBeatMs > 3000) {
+        pausedBeatMs = nowMs
+        window.zoetrope.sendReelProgress?.()
+      }
+    }
     const dt = Math.min(0.1, (nowMs - lastFrameMs) / 1000)
     lastFrameMs = nowMs
     threadClock += dt * tweenUpdate(threadSpeedMul)
@@ -1573,12 +1671,20 @@ async function main() {
         //  셰이더의 스트립 x = fract((u + cal.yaw + phase) / stripTurns) 이므로,
         //  정면(u=0)에 lastCenterFrac이 오는 위상 = lastCenterFrac·stripTurns − cal.yaw (mod stripTurns).
         let shownTurns = turns
-        if (filmstrip.holdLastSec > 0 && filmstrip.lastCenterFrac != null && filmstrip.stripTurns > 0) {
+        if (
+          !reelLoop &&
+          filmstrip.holdLastSec > 0 &&
+          filmstrip.lastCenterFrac != null &&
+          filmstrip.stripTurns > 0
+        ) {
           const st = filmstrip.stripTurns
           const birthTurns = (((filmstrip.lastCenterFrac * st - cal.yaw) % st) + st) % st
           if (turns >= birthTurns) {
             shownTurns = birthTurns // 탄생 이미지 정면 중앙 정지
-            if (!filmstrip.doneSent && turns >= birthTurns + filmstrip.holdLastSec / effSecPerTurn) {
+            if (
+              !filmstrip.doneSent &&
+              turns >= birthTurns + filmstrip.holdLastSec / effSecPerTurn
+            ) {
               if (updateFilmstripFadeOut(filmstrip, nowMs)) {
                 filmstrip.doneSent = true
                 filmstrip.blanked = true
@@ -1594,11 +1700,16 @@ async function main() {
         u.uYaw.value = cal.yaw + phaseTurns
         // 완료: 스트립 1사이클(모든 사진이 한 번씩 지나감) — 이후에도 서버 전환까지 계속 돈다.
         if (!filmstrip.doneSent && filmstrip.texture && turns >= filmstrip.stripTurns) {
-          filmstrip.doneSent = true
-          // onDone이 있으면 이 스트립은 서버 국면이 아니라 대화 흐름이 주인이다(2차 미래 릴) —
-          // 서버에 reel-done을 보내면 엉뚱한 국면 전환이 일어나므로 로컬 콜백만 부른다.
-          if (filmstrip.onDone) filmstrip.onDone()
-          else sendReelDoneAfterNarration() // 회고 멘트가 아직 흐르면 끝날 때까지 전환을 미룬다
+          if (reelLoop) {
+            // 반복재생 — 완료 신호 대신 기준 시각을 한 사이클만큼 앞으로 밀어 이어서 다시 돈다(위상 점프 없음).
+            filmstrip.startMs += filmstrip.stripTurns * effSecPerTurn * 1000
+          } else {
+            filmstrip.doneSent = true
+            // onDone이 있으면 이 스트립은 서버 국면이 아니라 대화 흐름이 주인이다(2차 미래 릴) —
+            // 서버에 reel-done을 보내면 엉뚱한 국면 전환이 일어나므로 로컬 콜백만 부른다.
+            if (filmstrip.onDone) filmstrip.onDone()
+            else sendReelDoneAfterNarration() // 회고 멘트가 아직 흐르면 끝날 때까지 전환을 미룬다
+          }
         }
         // 도는 동안 ~3s마다 heartbeat → 서버 안전 폴백(deadman) 리셋(Q로 느려도 안 끊김).
         // 텍스처가 준비된 뒤에만 — 사진 로드가 전부 실패하면 heartbeat를 멈춰 deadman이 유령으로 넘긴다.
@@ -1630,8 +1741,12 @@ async function main() {
         const targetIdx = Math.min(Math.floor(turns), rotate.indices.length - 1)
         const yaw = turns - Math.floor(turns)
         if (!rotate.doneSent && turns >= rotate.indices.length) {
-          rotate.doneSent = true
-          sendReelDoneAfterNarration() // reel당 1회만. 회고 멘트가 흐르면 끝날 때까지 미룬다.
+          if (reelLoop) {
+            rotate.startMs += rotate.indices.length * effSecPerTurn * 1000 // 반복재생 — 처음 이미지부터 다시
+          } else {
+            rotate.doneSent = true
+            sendReelDoneAfterNarration() // reel당 1회만. 회고 멘트가 흐르면 끝날 때까지 미룬다.
+          }
         }
         // 느린 쪽도 보장: 도는 동안 ~3s마다 heartbeat → 서버 안전 폴백(deadman) 리셋. Q로 느려도 안 끊긴다.
         if (!rotate.doneSent && nowMs - (rotate.lastTickMs || 0) > 3000) {
@@ -1745,7 +1860,10 @@ async function main() {
     const fps = (frameCounter - dbgLastFrame) / 2
     dbgLastFrame = frameCounter
     if (!videoEl) {
-      console.log('[zoe-dbg]', JSON.stringify({ video: null, phase: demoPhase, convo: convoVideoActive, fps }))
+      console.log(
+        '[zoe-dbg]',
+        JSON.stringify({ video: null, phase: demoPhase, convo: convoVideoActive, fps })
+      )
       return
     }
     console.log(
@@ -1897,7 +2015,8 @@ async function main() {
   // ---- 입력 (§8) : Electron main의 before-input-event를 페이지 keydown으로 이관 ----
   //  Enter → 멈춤/진입/재개 (server 상태 기계가 상태별 의미 결정)
   //  V     → 뷰 토글(파노라마 ↔ 실린더)
-  //  Space → 재생/정지 (개발용)
+  //  Space → 주마등 릴 멈춤/재개 (릴이 없으면 개발용 재생/정지)
+  //  L     → 릴 반복재생 토글 (켜면 국면이 안 넘어가고 릴만 계속 돈다)
   //  Q / W → [debug] reel 회전(surround) 속도 느리게 / 빠르게 (실효 secPerTurn 콘솔 출력)
   //  A / S → [debug] 배경음악 음량 다운 / 업 (실효 gain 콘솔 출력)
   //  Z / X → [debug] 효과음(앰비언스) 음량 다운 / 업 (실효 gain 콘솔 출력)
@@ -1926,7 +2045,11 @@ async function main() {
       toggleCalibrationMode()
     } else if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault()
-      window.zoetrope.togglePlay?.()
+      // 주마등 릴(필름스트립·회전·영상) 재생 중이면 그 자리에서 멈춤/재개. 릴이 없으면 기존 개발용 동작.
+      if (!toggleReelPause()) window.zoetrope.togglePlay?.()
+    } else if (isKey('KeyL', 'l', 'L', 'ㅣ')) {
+      e.preventDefault()
+      toggleReelLoop() // 릴 반복재생 토글 — 켜져 있으면 국면이 넘어가지 않는다
     } else if (isKey('KeyQ', 'q', 'Q', 'ㅂ', 'ㅃ')) {
       e.preventDefault()
       console.log(

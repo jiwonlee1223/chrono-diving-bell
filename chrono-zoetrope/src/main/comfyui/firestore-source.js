@@ -1067,7 +1067,14 @@ export async function listAllPersonasFromFirebase({ limit = 500 } = {}) {
   if (!db) throw new Error('initFirebase 먼저 호출해야 한다')
   const [profSnap, manSnap, imgSnap, vidSnap] = await Promise.all([
     db.collection('profiles').limit(limit).get(),
-    db.collection(COLLECTION_MANIFESTS).limit(limit).get(),
+    // personaManifests 문서에는 manifest 전문(수백 KB)이 들어 있다 — 명단에 쓰는 건 아래 다섯 필드
+    // 뿐이라 select()로 잘라 받는다. 전문을 받으면 46명 기준 11MB·20초가 걸려 admin 첫 화면이
+    // 열리지 않는다(2026-09-07).
+    db
+      .collection(COLLECTION_MANIFESTS)
+      .select('personaId', 'name', 'birthDate', 'imageCount', 'updatedAt')
+      .limit(limit)
+      .get(),
     db.collection(COLLECTION_IMAGES).limit(limit).get(),
     db.collection(COLLECTION_VIDEOS).limit(limit).get()
   ])

@@ -97,6 +97,8 @@ export function installZoetropeWeb() {
     onVideoPrepare: (cb) => on(Channels.VIDEO_PREPARE, cb),
     onVideoCommit: (cb) => on(Channels.VIDEO_COMMIT, cb),
     onReelDemo: (cb) => on(Channels.REEL_DEMO, cb),
+    // 마지막 에이전트 발화 다시 재생(촬영용) — admin의 "음성 다시" 버튼이 서버를 거쳐 방송한다.
+    onReplayVoice: (cb) => on(Channels.REPLAY_VOICE, cb),
 
     // page → server.
     sendInput: (action) => postJson('/api/input', { action }),
